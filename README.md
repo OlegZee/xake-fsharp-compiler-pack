@@ -20,16 +20,20 @@ README.md
 
 No `lib/`: referencing the package adds no assembly reference.
 
-- **One archive, one platform.** Every package is cut from the SDK's official **linux-x64**
+- **One archive, one platform.** Every package is cut from the SDK's official **win-x64**
   archive, so a version is one package with one hash on every OS, and lock files that name it are
   the same on Windows, macOS and Linux.
 - **Other platforms run it with `DOTNET_ReadyToRun=0`.** The SDK's compiler assemblies are
-  ReadyToRun images for one OS/architecture (their IL kept). A runtime on another platform refuses
-  that native code (`BadImageFormatException`) unless ReadyToRun is off; with it off, the IL is
-  compiled by the JIT and the output is byte-identical (checked on every release: the same source
-  compiled on linux-x64, linux-arm64, osx-arm64 and win-x64). The price is a slower compiler
-  there. Xake.Dotnet reads the platform from `fsc.dll`'s PE header and sets the variable for the
-  compiler process itself.
+  ReadyToRun images for one OS/architecture (their IL kept). win-x64 runs them as they are. Linux
+  and macOS refuse that native code (`BadImageFormatException`) unless ReadyToRun is off; with it
+  off, the IL is compiled by the JIT and the output is byte-identical (checked on every release:
+  the same source compiled on win-x64, linux-x64, linux-arm64 and osx-arm64). The price is a
+  slower compiler there. Xake.Dotnet reads the platform from `fsc.dll`'s PE header and sets the
+  variable for the compiler process itself.
+- **Why win-x64.** Windows loads a managed image that carries native code through its own loader,
+  which checks the machine type even with ReadyToRun off: images cut from linux-x64 do not load on
+  Windows at all, while Linux and macOS accept the Windows ones. Windows on arm64 cannot load
+  x64 images into an arm64 process either; it is tried on every build but not required.
 - **Runtime.** `fsc.dll` runs on the .NET runtime the SDK shipped with (`provenance.json`,
   `runtime`), the latest installed patch of that major.minor.
 
@@ -56,7 +60,7 @@ MSBuild:
 <PackageReference Include="Xake.FSharp.Compiler" Version="10.0.405" PrivateAssets="all" />
 ```
 
-On anything but linux-x64, MSBuild users set `DOTNET_ReadyToRun=0` in the environment of the
+On anything but win-x64, MSBuild users set `DOTNET_ReadyToRun=0` in the environment of the
 build themselves: the F# targets hand the `Fsc` task no environment of their own.
 
 ### Checking a package
@@ -88,9 +92,9 @@ nuget.org before you have seen it (a package on nuget.org can be unlisted, never
 
    The `release` workflow (`.github/workflows/release.yml`) looks the SDK up in the official
    release metadata (`releases-index.json` -> the channel's `releases.json`), downloads its
-   linux-x64 archive, verifies the sha512, packs twice and checks both nupkgs are identical, checks
+   win-x64 archive, verifies the sha512, packs twice and checks both nupkgs are identical, checks
    a revision against the previous one, compiles the same source with the packaged compiler on
-   linux-x64, linux-arm64, osx-arm64 and win-x64 (`scripts/smoke.ps1`) and requires identical
+   win-x64, linux-x64, linux-arm64 and osx-arm64 (`scripts/smoke.ps1`) and requires identical
    output, then attests the nupkg, attaches the nupkg, its `.sha512` and `provenance.json` to the
    release and writes the summary into the release notes.
 
@@ -136,10 +140,10 @@ bytes of packages built from then on, never of published ones.
 from an installed SDK is that platform's ReadyToRun build, not the published one.
 
 ```powershell
-./pack.ps1 -Archive dotnet-sdk-10.0.405-linux-x64.tar.gz -ArchiveUrl <url> -ArchiveSha512 <sha512>
+./pack.ps1 -Archive dotnet-sdk-10.0.405-win-x64.zip -ArchiveUrl <url> -ArchiveSha512 <sha512>
 ./pack.ps1 -Sdk 10.0.405 -Out feed                      # an installed SDK
 ./pack.ps1 -Sdk 10.0.405 -Version 10.0.405.1 -Out feed  # a revision
-./scripts/resolve.ps1 -PackageVersion 10.0.405          # the archive URL and sha512 for a version
+./scripts/resolve.ps1 -PackageVersion 10.0.405 -Rid win-x64   # the archive URL and sha512 for a version
 ./scripts/smoke.ps1 -PackageDir feed-one-package -Out smoke   # compile with a built package here
 Get-Help ./pack.ps1 -Full
 ```

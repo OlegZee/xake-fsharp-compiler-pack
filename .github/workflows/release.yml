@@ -33,7 +33,9 @@ env:
   PACK_DOTNET_SDK: 10.0.405
   PACK_POWERSHELL: 7.6.11
   PACKAGE_ID: Xake.FSharp.Compiler
-  # the platform whose SDK archive the packages are cut from (its ReadyToRun images)
+  # the platform whose SDK archive the packages are cut from (its ReadyToRun images): win-x64,
+  # because Windows refuses other platforms' images even with ReadyToRun off, while Linux and
+  # macOS accept Windows ones with DOTNET_ReadyToRun=0 (README.md, "The package")
   PACK_RID: win-x64
   # a pull request builds 10.0.403 (nothing is published)
   TAG: ${{ github.event.release.tag_name || inputs.version || '10.0.403' }}
@@ -226,7 +228,7 @@ jobs:
             echo "| \`tools/fsharp/fsc.dll\` sha256 | \`$(jq -r '.files["fsc.dll"]' "$prov")\` |"
             echo "| nupkg sha512 | \`$(cut -d' ' -f1 out/*.nupkg.sha512)\` |"
             echo "| packed with | ${{ needs.build.outputs.toolchain }} |"
-            echo "| smoke | the same output on linux-x64, linux-arm64, osx-arm64, win-x64 |"
+            echo "| smoke | the same output on win-x64, linux-x64, linux-arm64, osx-arm64 |"
             echo
             echo "Pre-release: built, not published. Publish by turning this into a full release."
           } > notes.md

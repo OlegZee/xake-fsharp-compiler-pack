@@ -5,7 +5,8 @@ Turns a package version (a release tag) into the SDK archive to pack.
 .DESCRIPTION
 The package version is the SDK version (10.0.405), or the SDK version with a packaging revision
 (10.0.405.1); a leading "v" is dropped. A prerelease SDK (11.0.100-preview.3.26100.1) has no
-revision. The archive is the SDK's -Rid archive (linux-x64 .tar.gz by default, .zip for win-*) from the official release metadata
+revision. The archive is the SDK's -Rid archive (win-x64 .zip by default; .tar.gz for linux-* and
+osx-*) from the official release metadata
 (releases-index.json -> the channel's releases.json -> releases[].sdks[]), with its sha512.
 
 Writes one JSON object to stdout:
@@ -17,7 +18,7 @@ Writes one JSON object to stdout:
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $PackageVersion,
-    [string] $Rid = 'linux-x64',
+    [string] $Rid = 'win-x64',
     [switch] $GitHubOutput
 )
 Set-StrictMode -Version Latest
