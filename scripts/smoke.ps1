@@ -104,7 +104,8 @@ try { & dotnet @fscArgs } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { throw "fsc exited with $LASTEXITCODE (package ReadyToRun for $packageRid, host $hostRid)" }
 
 $hash = (Get-FileHash -Algorithm SHA256 $dll).Hash.ToLowerInvariant()
-Set-Content -Path (Join-Path $Out 'smoke.sha256') -Value $hash
+# LF on every OS: the files are compared as text across platforms
+[System.IO.File]::WriteAllText((Join-Path $Out 'smoke.sha256'), "$hash`n")
 Set-Content -Path (Join-Path $Out 'smoke.txt') -Value @(
     "package: $($nupkg[0].Name) (ReadyToRun for $packageRid)"
     "host: $hostRid; DOTNET_ReadyToRun=$(if ($foreign) { '0' } else { 'default' })"

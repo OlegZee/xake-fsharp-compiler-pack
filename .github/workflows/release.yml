@@ -153,7 +153,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+        experimental: [false]
+        include:
+          # x64 images in an arm64 process: expected to fail (the Windows loader checks the
+          # machine); reported, not required
+          - os: windows-11-arm
+            experimental: true
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -183,8 +190,8 @@ jobs:
       - name: Identical output on every platform
         run: |
           set -euo pipefail
-          for f in smoke/*/smoke.sha256; do echo "$(cat "$f")  ${f%/smoke.sha256}"; done
-          n=$(cat smoke/*/smoke.sha256 | sort -u | wc -l)
+          for f in smoke/*/smoke.sha256; do echo "$(tr -d '\r\n' < "$f")  ${f%/smoke.sha256}"; done
+          n=$(cat smoke/*/smoke.sha256 | tr -d '\r' | sort -u | wc -l)
           [ "$n" -eq 1 ] || { echo "::error::the packaged fsc gives different output on different platforms"; exit 1; }
 
   attach:
