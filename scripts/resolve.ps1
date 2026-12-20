@@ -5,7 +5,7 @@ Turns a package version (a release tag) into the SDK archive to pack.
 .DESCRIPTION
 The package version is the SDK version (10.0.405), or the SDK version with a packaging revision
 (10.0.405.1); a leading "v" is dropped. A prerelease SDK (11.0.100-preview.3.26100.1) has no
-revision. The archive is the SDK's linux-x64 .tar.gz from the official release metadata
+revision. The archive is the SDK's -Rid archive (linux-x64 .tar.gz by default, .zip for win-*) from the official release metadata
 (releases-index.json -> the channel's releases.json -> releases[].sdks[]), with its sha512.
 
 Writes one JSON object to stdout:
@@ -61,14 +61,17 @@ foreach ($r in $releases.releases) {
 }
 if (-not $found) { throw "SDK $sdk is not in the $channel release metadata ($($entry.'releases.json'))" }
 
-$file = $found.files | Where-Object { $_.rid -eq $Rid -and $_.name.EndsWith('.tar.gz') } | Select-Object -First 1
-if (-not $file) { throw "SDK $($sdk): no $Rid .tar.gz in the release metadata" }
+$ext = if ($Rid.StartsWith('win-')) { '.zip' } else { '.tar.gz' }
+$file = $found.files | Where-Object { $_.rid -eq $Rid -and $_.name.EndsWith($ext) } | Select-Object -First 1
+if (-not $file) { throw "SDK $($sdk): no $Rid $ext in the release metadata" }
 
 $result = [ordered] @{
     packageVersion  = $packageVersion
     sdkVersion      = $sdk
     revision        = $revision
     previousVersion = $previous
+    rid             = $Rid
+    archiveName     = $file.name
     url             = $file.url
     sha512          = $file.hash.ToLowerInvariant()
     runtimeVersion  = $found.'runtime-version'

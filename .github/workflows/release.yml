@@ -33,6 +33,8 @@ env:
   PACK_DOTNET_SDK: 10.0.405
   PACK_POWERSHELL: 7.6.11
   PACKAGE_ID: Xake.FSharp.Compiler
+  # the platform whose SDK archive the packages are cut from (its ReadyToRun images)
+  PACK_RID: win-x64
   # a pull request builds 10.0.403 (nothing is published)
   TAG: ${{ github.event.release.tag_name || inputs.version || '10.0.403' }}
   GH_TOKEN: ${{ github.token }}
@@ -46,6 +48,7 @@ jobs:
       previousVersion: ${{ steps.plan.outputs.previousVersion }}
       url: ${{ steps.plan.outputs.url }}
       sha512: ${{ steps.plan.outputs.sha512 }}
+      archiveName: ${{ steps.plan.outputs.archiveName }}
       runtimeChannel: ${{ steps.plan.outputs.runtimeChannel }}
       existing: ${{ steps.existing.outputs.found }}
     steps:
@@ -53,7 +56,7 @@ jobs:
       - name: Plan
         id: plan
         shell: pwsh
-        run: ./scripts/resolve.ps1 -PackageVersion $env:TAG -GitHubOutput
+        run: ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $env:PACK_RID -GitHubOutput
       - name: Tag is the normalized package version
         if: github.event_name == 'release' && steps.plan.outputs.packageVersion != env.TAG
         run: |
@@ -105,14 +108,14 @@ jobs:
       - name: Download the SDK
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 "${{ needs.plan.outputs.url }}" -o "$RUNNER_TEMP/sdk.tar.gz"
-          echo "${{ needs.plan.outputs.sha512 }}  $RUNNER_TEMP/sdk.tar.gz" | sha512sum -c -
+          curl -fsSL --retry 3 "${{ needs.plan.outputs.url }}" -o "$RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}"
+          echo "${{ needs.plan.outputs.sha512 }}  $RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}" | sha512sum -c -
 
       - name: Pack (twice, must be byte-identical)
         shell: pwsh
         run: |
           $packArgs = @{
-            Archive = "$env:RUNNER_TEMP/sdk.tar.gz"
+            Archive = "$env:RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}"
             ArchiveUrl = '${{ needs.plan.outputs.url }}'
             ArchiveSha512 = '${{ needs.plan.outputs.sha512 }}'
             Version = '${{ needs.plan.outputs.packageVersion }}'
@@ -141,7 +144,7 @@ jobs:
           name: package
           path: out/
 
-  # The package's compiler on every platform: its files are the linux-x64 SDK's ReadyToRun images,
+  # The package's compiler on every platform: its files are one platform's (PACK_RID) ReadyToRun images,
   # which other platforms load only with DOTNET_ReadyToRun=0 (what Xake.Dotnet sets for them).
   # Each runner compiles the same source; the outputs must be byte-identical.
   smoke:
