@@ -13,7 +13,7 @@ MSBuild too. Not an official Microsoft package: Microsoft publishes no current F
 tools/fsharp/**              the SDK's FSharp/ folder, byte for byte (library-packs/ left out)
 build/Xake.FSharp.Compiler.targets   sets DotnetFscCompilerPath / DotnetFsiCompilerPath (MSBuild)
 provenance.json              the SDK version, compiler and runtime versions, the source archive
-                             (URL, sha512), the sha256 of every tools/fsharp/ file
+                             (URL, sha512, the platform), the sha256 of every tools/fsharp/ file
 LICENSE.txt, THIRD-PARTY-NOTICES.txt   the SDK's own, from the archive root
 README.md
 ```
@@ -21,10 +21,15 @@ README.md
 No `lib/`: referencing the package adds no assembly reference.
 
 - **One archive, one platform.** Every package is cut from the SDK's official **linux-x64**
-  archive. The SDK's compiler assemblies are ReadyToRun images for one OS/architecture with their IL
-  kept: on any other platform they run through the JIT, with the same output (a slower start).
-  Cutting every version from the same platform gives one package, one hash, on every OS, so lock
-  files that name it are the same on Windows, macOS and Linux.
+  archive, so a version is one package with one hash on every OS, and lock files that name it are
+  the same on Windows, macOS and Linux.
+- **Other platforms run it with `DOTNET_ReadyToRun=0`.** The SDK's compiler assemblies are
+  ReadyToRun images for one OS/architecture (their IL kept). A runtime on another platform refuses
+  that native code (`BadImageFormatException`) unless ReadyToRun is off; with it off, the IL is
+  compiled by the JIT and the output is byte-identical (checked on every release: the same source
+  compiled on linux-x64, linux-arm64, osx-arm64 and win-x64). The price is a slower compiler
+  there. Xake.Dotnet reads the platform from `fsc.dll`'s PE header and sets the variable for the
+  compiler process itself.
 - **Runtime.** `fsc.dll` runs on the .NET runtime the SDK shipped with (`provenance.json`,
   `runtime`), the latest installed patch of that major.minor.
 
@@ -50,6 +55,9 @@ MSBuild:
 ```xml
 <PackageReference Include="Xake.FSharp.Compiler" Version="10.0.405" PrivateAssets="all" />
 ```
+
+On anything but linux-x64, MSBuild users set `DOTNET_ReadyToRun=0` in the environment of the
+build themselves: the F# targets hand the `Fsc` task no environment of their own.
 
 ### Checking a package
 
@@ -81,8 +89,10 @@ nuget.org before you have seen it (a package on nuget.org can be unlisted, never
    The `release` workflow (`.github/workflows/release.yml`) looks the SDK up in the official
    release metadata (`releases-index.json` -> the channel's `releases.json`), downloads its
    linux-x64 archive, verifies the sha512, packs twice and checks both nupkgs are identical, checks
-   a revision against the previous one, attests the nupkg, attaches the nupkg, its `.sha512` and
-   `provenance.json` to the release and writes the summary into the release notes.
+   a revision against the previous one, compiles the same source with the packaged compiler on
+   linux-x64, linux-arm64, osx-arm64 and win-x64 (`scripts/smoke.ps1`) and requires identical
+   output, then attests the nupkg, attaches the nupkg, its `.sha512` and `provenance.json` to the
+   release and writes the summary into the release notes.
 
 2. **Publish: turn the pre-release into a full release** once its assets look right.
 
@@ -130,6 +140,7 @@ from an installed SDK is that platform's ReadyToRun build, not the published one
 ./pack.ps1 -Sdk 10.0.405 -Out feed                      # an installed SDK
 ./pack.ps1 -Sdk 10.0.405 -Version 10.0.405.1 -Out feed  # a revision
 ./scripts/resolve.ps1 -PackageVersion 10.0.405          # the archive URL and sha512 for a version
+./scripts/smoke.ps1 -PackageDir feed-one-package -Out smoke   # compile with a built package here
 Get-Help ./pack.ps1 -Full
 ```
 

@@ -580,6 +580,10 @@ if ($PSCmdlet.ParameterSetName -eq 'Archive') {
     $source['kind'] = 'sdk-archive'
     $source['url'] = $ArchiveUrl
     $source['file'] = [System.IO.Path]::GetFileName($Archive)
+    # the platform the SDK's ReadyToRun images are compiled for: dotnet-sdk-<version>-<rid>.tar.gz
+    $named = if ($ArchiveUrl) { [System.IO.Path]::GetFileName(([uri] $ArchiveUrl).AbsolutePath) } else { $source['file'] }
+    $ridMatch = [regex]::Match($named, '^dotnet-sdk-.+?-((?:linux|linux-musl|osx|win)-[a-z0-9]+)\.(?:tar\.gz|zip)$')
+    $source['rid'] = if ($ridMatch.Success) { $ridMatch.Groups[1].Value } else { $null }
     $source['sha512'] = $digest
     New-Package $read.Version $Version $read.Files $read.Notices $source $Out $Id
     exit 0
@@ -618,5 +622,6 @@ foreach ($d in $dirs) {
     $source = New-Ordered
     $source['kind'] = 'installed-sdk'
     $source['path'] = $d
+    $source['rid'] = [System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
     New-Package $sdkVersion $Version $files $notices $source $Out $Id
 }

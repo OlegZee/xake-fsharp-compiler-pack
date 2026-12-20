@@ -10,7 +10,7 @@ revision. The archive is the SDK's linux-x64 .tar.gz from the official release m
 
 Writes one JSON object to stdout:
   packageVersion, sdkVersion, revision (0 for none), previousVersion (the revision before, or
-  null), url, sha512, runtimeVersion. With -GitHubOutput, also appends key=value lines to
+  null), url, sha512, runtimeVersion, runtimeChannel (10.0.x). With -GitHubOutput, also appends key=value lines to
   $env:GITHUB_OUTPUT.
 #>
 #requires -Version 7.4
@@ -72,6 +72,8 @@ $result = [ordered] @{
     url             = $file.url
     sha512          = $file.hash.ToLowerInvariant()
     runtimeVersion  = $found.'runtime-version'
+    # the runtime the compiler needs, as a setup-dotnet version: <major>.<minor>.x
+    runtimeChannel  = ((($found.'runtime-version') -split '[.-]')[0..1] -join '.') + '.x'
 }
 $result | ConvertTo-Json -Compress
 
