@@ -27,6 +27,8 @@ if ($nupkg.Count -ne 1) { throw "$($PackageDir): expected one .nupkg, found $($n
 $Out = [System.IO.Path]::GetFullPath($Out)
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('smoke-' + [guid]::NewGuid().ToString('N'))
 [void] (New-Item -ItemType Directory -Force -Path $Out, $work)
+# the real path, so that --pathmap matches what fsc sees (macOS: /var is a link to /private/var)
+if (-not $IsWindows) { $work = (& realpath $work).Trim() }
 
 function Expand-Entries([string] $Zip, [string] $Prefix, [string] $Dest) {
     $z = [System.IO.Compression.ZipFile]::OpenRead($Zip)
@@ -96,7 +98,9 @@ $fscArgs = @(
 $foreign = $packageRid -and ($packageRid -cne $hostRid)
 if ($foreign) { $env:DOTNET_ReadyToRun = '0' }
 $runtime = (& dotnet --list-runtimes | Select-String 'Microsoft.NETCore.App' | ForEach-Object { $_.Line }) -join '; '
-& dotnet @fscArgs
+# fsc records its working directory in the F# signature data: run it in the mapped folder
+Push-Location $work
+try { & dotnet @fscArgs } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { throw "fsc exited with $LASTEXITCODE (package ReadyToRun for $packageRid, host $hostRid)" }
 
 $hash = (Get-FileHash -Algorithm SHA256 $dll).Hash.ToLowerInvariant()
