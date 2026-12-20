@@ -1,0 +1,203 @@
+# Builds and publishes Xake.FSharp.Compiler from a GitHub release whose tag is the package version
+# (10.0.405, or 10.0.405.1 for a packaging revision). See README.md, "Publishing".
+#
+#   prerelease created   -> build: download the SDK, verify, pack, attach the nupkg to the release
+#   release published    -> publish: push the attached nupkg to nuget.org
+#                           (a release created directly as a full release builds first)
+#   workflow_dispatch    -> build only, the nupkg as a workflow artifact: nothing is published
+#   pull_request         -> the same build-only run for 10.0.403, to test a change here
+name: release
+
+on:
+  release:
+    types: [prereleased, released]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version to build (no release, nothing published), e.g. 10.0.405
+        required: true
+  pull_request:
+
+permissions:
+  contents: write        # attach assets, edit the release notes
+  id-token: write        # build provenance attestation
+  attestations: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.version || github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The packer's toolchain, pinned: the nupkg's deflate bytes depend on the .NET that runs it.
+  # The SDK is installed privately (DOTNET_ROOT) and is the only .NET the packer can roll onto.
+  PACK_DOTNET_SDK: 10.0.405
+  PACK_POWERSHELL: 7.6.11
+  PACKAGE_ID: Xake.FSharp.Compiler
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.packageVersion }}
+    env:
+      # a pull request builds 10.0.403 (nothing is published)
+      TAG: ${{ github.event.release.tag_name || inputs.version || '10.0.403' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pinned packer toolchain
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/dotnet"
+          curl -fsSL https://dot.net/v1/dotnet-install.sh -o "$RUNNER_TEMP/dotnet-install.sh"
+          bash "$RUNNER_TEMP/dotnet-install.sh" --version "$PACK_DOTNET_SDK" --install-dir "$root" --no-path
+          "$root/dotnet" tool install PowerShell --version "$PACK_POWERSHELL" --tool-path "$RUNNER_TEMP/pwsh"
+          {
+            echo "DOTNET_ROOT=$root"
+            echo "DOTNET_CLI_TELEMETRY_OPTOUT=1"
+          } >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/pwsh" >> "$GITHUB_PATH"
+          echo "$root" >> "$GITHUB_PATH"
+
+      - name: Toolchain in use
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          which pwsh
+          desc=$(pwsh -NoProfile -c '"PowerShell $($PSVersionTable.PSVersion) on $([System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription) ($([System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()))"')
+          echo "$desc"
+          case "$desc" in *"$RUNNER_TEMP/dotnet/"*) ;; *) echo "::error::pwsh does not run on the pinned .NET"; exit 1;; esac
+          echo "description=$desc" >> "$GITHUB_OUTPUT"
+
+      - name: Existing nupkg on the release
+        id: existing
+        if: github.event_name == 'release' && github.event.action == 'released'
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -q '\.nupkg$'; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Plan
+        id: plan
+        shell: pwsh
+        run: ./scripts/resolve.ps1 -PackageVersion $env:TAG -GitHubOutput
+
+      - name: Tag is the normalized package version
+        if: github.event_name == 'release' && steps.plan.outputs.packageVersion != env.TAG
+        run: |
+          echo "::error::the tag '$TAG' must be the package version in NuGet's normal form: '${{ steps.plan.outputs.packageVersion }}'"
+          exit 1
+
+      - name: Download the SDK
+        if: steps.existing.outputs.found != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "${{ steps.plan.outputs.url }}" -o "$RUNNER_TEMP/sdk.tar.gz"
+          echo "${{ steps.plan.outputs.sha512 }}  $RUNNER_TEMP/sdk.tar.gz" | sha512sum -c -
+
+      - name: Pack (twice, must be byte-identical)
+        if: steps.existing.outputs.found != 'true'
+        shell: pwsh
+        run: |
+          $packArgs = @{
+            Archive = "$env:RUNNER_TEMP/sdk.tar.gz"
+            ArchiveUrl = '${{ steps.plan.outputs.url }}'
+            ArchiveSha512 = '${{ steps.plan.outputs.sha512 }}'
+            Version = '${{ steps.plan.outputs.packageVersion }}'
+            Id = $env:PACKAGE_ID
+          }
+          ./pack.ps1 @packArgs -Out out
+          ./pack.ps1 @packArgs -Out "$env:RUNNER_TEMP/again"
+          $name = "$env:PACKAGE_ID.${{ steps.plan.outputs.packageVersion }}.nupkg"
+          $a = Get-FileHash -Algorithm SHA512 "out/$name"
+          $b = Get-FileHash -Algorithm SHA512 "$env:RUNNER_TEMP/again/$name"
+          if ($a.Hash -ne $b.Hash) { throw "two packs of $name differ" }
+          "$($a.Hash.ToLowerInvariant())  $name" | Set-Content -NoNewline:$false "out/$name.sha512"
+
+      - name: Same compiler as the previous revision
+        if: steps.existing.outputs.found != 'true' && steps.plan.outputs.previousVersion != ''
+        run: |
+          set -euo pipefail
+          prev="${{ steps.plan.outputs.previousVersion }}"
+          gh release download "$prev" --pattern '*.provenance.json' --dir "$RUNNER_TEMP/prev"
+          pwsh -NoProfile ./scripts/check-revision.ps1 \
+            -Provenance "out/$PACKAGE_ID.${{ steps.plan.outputs.packageVersion }}.provenance.json" \
+            -Previous "$RUNNER_TEMP/prev/$PACKAGE_ID.$prev.provenance.json"
+
+      - name: Attest build provenance
+        if: steps.existing.outputs.found != 'true' && github.event_name == 'release'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/*.nupkg
+
+      - name: Attach to the release
+        if: steps.existing.outputs.found != 'true' && github.event_name == 'release'
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" out/*.nupkg out/*.nupkg.sha512 out/*.provenance.json
+          v="${{ steps.plan.outputs.packageVersion }}"
+          prov="out/$PACKAGE_ID.$v.provenance.json"
+          fsc=$(jq -r '.files["fsc.dll"]' "$prov")
+          compiler=$(jq -r '.compilerVersion' "$prov")
+          runtime=$(jq -r '.runtime.framework + " " + .runtime.version' "$prov")
+          {
+            echo "\`$PACKAGE_ID\` $v: the F# compiler of .NET SDK ${{ steps.plan.outputs.sdkVersion }}, repackaged unchanged."
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| SDK archive | ${{ steps.plan.outputs.url }} |"
+            echo "| archive sha512 | \`${{ steps.plan.outputs.sha512 }}\` (official release metadata) |"
+            echo "| compiler | $compiler |"
+            echo "| runs on | $runtime+ |"
+            echo "| \`tools/fsharp/fsc.dll\` sha256 | \`$fsc\` |"
+            echo "| nupkg sha512 | \`$(cut -d' ' -f1 out/*.nupkg.sha512)\` |"
+            echo "| packed with | ${{ steps.toolchain.outputs.description }} |"
+            echo
+            echo "Pre-release: built, not published. Publish by turning this into a full release."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Keep as a workflow artifact
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACKAGE_ID }}.${{ steps.plan.outputs.packageVersion }}
+          path: out/
+
+  publish:
+    needs: build
+    if: github.event_name == 'release' && github.event.action == 'released'
+    runs-on: ubuntu-24.04
+    environment: nuget
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: The nupkg attached to the release
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --pattern '*.nupkg.sha512' --dir pkg
+          cd pkg && sha512sum -c ./*.nupkg.sha512
+
+      - name: Push to nuget.org
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NUGET_API_KEY:-}" ]; then
+            echo "::error::the NUGET_API_KEY secret is not set (repository or the 'nuget' environment)"
+            exit 1
+          fi
+          dotnet nuget push pkg/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Release notes say published
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body \
+            | sed 's/^Pre-release: built, not published\..*$/Published to nuget.org: https:\/\/www.nuget.org\/packages\/Xake.FSharp.Compiler\/'"$TAG"'/' > notes.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md

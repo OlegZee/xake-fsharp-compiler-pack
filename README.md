@@ -1,0 +1,139 @@
+# xake-fsharp-compiler-pack
+
+The F# compiler of official .NET SDKs, repackaged unchanged as NuGet packages,
+**`Xake.FSharp.Compiler`**, so that a build can take `fsc.dll` from its package folder (restored and
+verified by hash) instead of from whatever .NET SDK the machine has. Made for
+[Xake.Dotnet](https://github.com/OlegZee/Xake.Dotnet)'s `fsc { toolset }` / `FSC_TOOLSET`; usable from
+MSBuild too. Not an official Microsoft package: Microsoft publishes no current F# compiler package
+(C# has `Microsoft.Net.Compilers.Toolset`; this is the F# counterpart for hermetic builds).
+
+## The package
+
+```
+tools/fsharp/**              the SDK's FSharp/ folder, byte for byte (library-packs/ left out)
+build/Xake.FSharp.Compiler.targets   sets DotnetFscCompilerPath / DotnetFsiCompilerPath (MSBuild)
+provenance.json              the SDK version, compiler and runtime versions, the source archive
+                             (URL, sha512), the sha256 of every tools/fsharp/ file
+LICENSE.txt, THIRD-PARTY-NOTICES.txt   the SDK's own, from the archive root
+README.md
+```
+
+No `lib/`: referencing the package adds no assembly reference.
+
+- **One archive, one platform.** Every package is cut from the SDK's official **linux-x64**
+  archive. The SDK's compiler assemblies are ReadyToRun images for one OS/architecture with their IL
+  kept: on any other platform they run through the JIT, with the same output (a slower start).
+  Cutting every version from the same platform gives one package, one hash, on every OS, so lock
+  files that name it are the same on Windows, macOS and Linux.
+- **Runtime.** `fsc.dll` runs on the .NET runtime the SDK shipped with (`provenance.json`,
+  `runtime`), the latest installed patch of that major.minor.
+
+### Versions and revisions
+
+- The package version is the **SDK version**: `10.0.405` holds the compiler of SDK 10.0.405.
+- A packaging fix (a file around the compiler, never the compiler) is a **revision**, a fourth
+  part: `10.0.405.1`, `10.0.405.2`. `tools/fsharp/` of every revision is byte-identical to the
+  base's; the release workflow refuses a revision whose compiler files differ from the previous one.
+- A prerelease SDK (`11.0.100-preview.3.26100.1`) gives a prerelease package of the same version,
+  without revisions.
+
+### Using it
+
+Xake.Dotnet (a bare SDK version takes its latest revision; four parts are exact):
+
+```fsharp
+var "FSC_TOOLSET" "10.0.405"            // or per block: fsc { ...; toolset "10.0.405" }
+```
+
+MSBuild:
+
+```xml
+<PackageReference Include="Xake.FSharp.Compiler" Version="10.0.405" PrivateAssets="all" />
+```
+
+### Checking a package
+
+The release page of every version lists the SDK archive, its sha512 (as the official release
+metadata gives it), the `fsc.dll` hash, the nupkg sha512 and the toolchain that packed it; the
+nupkg carries a GitHub build provenance attestation:
+
+```bash
+gh attestation verify Xake.FSharp.Compiler.10.0.405.nupkg --repo OlegZee/xake-fsharp-compiler-pack
+```
+
+To check the files against Microsoft's archive: download the archive named in `provenance.json`,
+verify its sha512, and compare the sha256 of `sdk/<version>/FSharp/*` with `provenance.json`'s
+`files`.
+
+## Publishing
+
+Publishing is a GitHub release whose **tag is the package version**, in NuGet's normal form
+(`10.0.405`, `10.0.405.1`; not `v10.0.405`, not `10.0.405.0`). Two steps, so that nothing reaches
+nuget.org before you have seen it (a package on nuget.org can be unlisted, never deleted):
+
+1. **Build: create the release as a pre-release.**
+
+   ```bash
+   gh release create 10.0.405 --repo OlegZee/xake-fsharp-compiler-pack --prerelease \
+     --title "Xake.FSharp.Compiler 10.0.405" --notes "Building."
+   ```
+
+   The `release` workflow (`.github/workflows/release.yml`) looks the SDK up in the official
+   release metadata (`releases-index.json` -> the channel's `releases.json`), downloads its
+   linux-x64 archive, verifies the sha512, packs twice and checks both nupkgs are identical, checks
+   a revision against the previous one, attests the nupkg, attaches the nupkg, its `.sha512` and
+   `provenance.json` to the release and writes the summary into the release notes.
+
+2. **Publish: turn the pre-release into a full release** once its assets look right.
+
+   ```bash
+   gh release edit 10.0.405 --repo OlegZee/xake-fsharp-compiler-pack --prerelease=false --latest=false
+   ```
+
+   The workflow verifies the attached nupkg against its `.sha512` and pushes that same file to
+   nuget.org (`--skip-duplicate`), then notes the publication in the release.
+
+A release created directly as a full release builds and publishes in one run. A failed build
+leaves the release without assets: delete it with its tag
+(`gh release delete 10.0.405 --cleanup-tag --yes`) and create it again.
+
+**A build without a release** (nothing attached, nothing published; the nupkg is a workflow
+artifact): Actions -> release -> Run workflow, or
+
+```bash
+gh workflow run release --repo OlegZee/xake-fsharp-compiler-pack -f version=10.0.405
+```
+
+### One-time setup
+
+- The **`NUGET_API_KEY`** secret: a nuget.org API key with *Push* rights limited to the
+  `Xake.FSharp.Compiler` glob, as a repository secret or a secret of the `nuget` environment.
+  The `nuget` environment (created by the first publish run) can also require a reviewer before
+  the push.
+- Optional: ask nuget.org to reserve the `Xake.` id prefix for the owner's account.
+
+### The packer's toolchain
+
+The nupkg's file contents do not depend on what runs the packer, but its compressed bytes do (the
+deflate implementation of the .NET runtime). The workflow therefore pins its toolchain
+(`PACK_DOTNET_SDK`, `PACK_POWERSHELL` in the workflow), installs that SDK privately and fails if
+PowerShell runs on anything else; the release notes record it. Changing the pins changes the
+bytes of packages built from then on, never of published ones.
+
+## Packing locally
+
+`pack.ps1` (PowerShell 7.4+) is what the workflow runs. Locally, for trials only: a package cut
+from an installed SDK is that platform's ReadyToRun build, not the published one.
+
+```powershell
+./pack.ps1 -Archive dotnet-sdk-10.0.405-linux-x64.tar.gz -ArchiveUrl <url> -ArchiveSha512 <sha512>
+./pack.ps1 -Sdk 10.0.405 -Out feed                      # an installed SDK
+./pack.ps1 -Sdk 10.0.405 -Version 10.0.405.1 -Out feed  # a revision
+./scripts/resolve.ps1 -PackageVersion 10.0.405          # the archive URL and sha512 for a version
+Get-Help ./pack.ps1 -Full
+```
+
+## License
+
+The scripts: MIT ([LICENSE](LICENSE)). The packaged compiler: the .NET SDK's license and
+third-party notices, carried in every package.
