@@ -459,8 +459,11 @@ $TargetsTemplate = @'
   <!-- Points the F# targets at the packaged compiler (the SDK's props set these only when empty).
        Reference the package with PrivateAssets="all"; it has no lib/ so nothing is referenced. -->
   <PropertyGroup Condition="'$(XakeFSharpCompilerDisable)' != 'true'">
-    <DotnetFscCompilerPath>"$(MSBuildThisFileDirectory)../tools/fsharp/fsc.dll"</DotnetFscCompilerPath>
-    <DotnetFsiCompilerPath>"$(MSBuildThisFileDirectory)../tools/fsharp/fsi.dll"</DotnetFsiCompilerPath>
+    <_XakeFSharpCompilerDir>$(MSBuildThisFileDirectory)../tools/fsharp/</_XakeFSharpCompilerDir>
+    <!-- Windows on arm64 cannot load the main (win-x64) images: its own variant, when the package has one -->
+    <_XakeFSharpCompilerDir Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)' == 'Arm64' and Exists('$(MSBuildThisFileDirectory)../tools/fsharp-win-arm64/fsc.dll')">$(MSBuildThisFileDirectory)../tools/fsharp-win-arm64/</_XakeFSharpCompilerDir>
+    <DotnetFscCompilerPath>"$(_XakeFSharpCompilerDir)fsc.dll"</DotnetFscCompilerPath>
+    <DotnetFsiCompilerPath>"$(_XakeFSharpCompilerDir)fsi.dll"</DotnetFsiCompilerPath>
   </PropertyGroup>
 </Project>
 

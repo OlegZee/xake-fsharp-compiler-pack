@@ -180,10 +180,14 @@ jobs:
       - name: The compiler's runtime
         uses: actions/setup-dotnet@v6
         with:
+          # an SDK of the compiler's major.minor: its runtime for fsc, MSBuild for the targets
           dotnet-version: ${{ needs.plan.outputs.runtimeChannel }}
       - name: Compile with the packaged fsc
         shell: pwsh
         run: ./scripts/smoke.ps1 -PackageDir package -Out smoke
+      - name: Build with MSBuild and the package's targets
+        shell: pwsh
+        run: ./scripts/smoke-msbuild.ps1 -PackageDir package
       - uses: actions/upload-artifact@v7
         with:
           name: smoke-${{ matrix.os }}
