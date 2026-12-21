@@ -19,7 +19,9 @@ Writes one JSON object to stdout:
 param(
     [Parameter(Mandatory)] [string] $PackageVersion,
     [string] $Rid = 'win-x64',
-    [switch] $GitHubOutput
+    [switch] $GitHubOutput,
+    # prepended to every key written to GITHUB_OUTPUT (to resolve several platforms in one step)
+    [string] $OutputPrefix = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -82,6 +84,6 @@ $result = [ordered] @{
 $result | ConvertTo-Json -Compress
 
 if ($GitHubOutput) {
-    $lines = foreach ($k in $result.Keys) { '{0}={1}' -f $k, $result[$k] }
+    $lines = foreach ($k in $result.Keys) { '{0}{1}={2}' -f $OutputPrefix, $k, $result[$k] }
     Add-Content -Path $env:GITHUB_OUTPUT -Value $lines
 }

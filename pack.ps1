@@ -41,6 +41,11 @@ The URL the archive came from; recorded in provenance.json.
 .PARAMETER ArchiveSha512
 The archive's expected sha512 (from releases.json); checked, and recorded in provenance.json.
 
+.PARAMETER VariantArchive
+More archives of the same SDK for other platforms (win-arm64): each one's compiler goes to
+tools/fsharp-<rid>/ and its hashes to provenance.json's `variants`. -VariantUrl and
+-VariantSha512 are parallel to it.
+
 .PARAMETER Out
 The output folder for <id>.<version>.nupkg and <id>.<version>.provenance.json. Default: feed/ beside this script.
 
@@ -86,6 +91,17 @@ param(
 
     [Parameter(ParameterSetName = 'Archive')]
     [string] $ArchiveSha512 = '',
+
+    # More platforms of the same SDK: their compiler goes to tools/fsharp-<rid>/, for a platform
+    # that cannot load the main archive's ReadyToRun images (Windows on arm64). Parallel arrays.
+    [Parameter(ParameterSetName = 'Archive')]
+    [string[]] $VariantArchive = @(),
+
+    [Parameter(ParameterSetName = 'Archive')]
+    [string[]] $VariantUrl = @(),
+
+    [Parameter(ParameterSetName = 'Archive')]
+    [string[]] $VariantSha512 = @(),
 
     [string] $Out = (Join-Path $PSScriptRoot 'feed'),
 
@@ -483,7 +499,7 @@ $RelsTemplate = @'
 # they go into the package; both are required.
 $NoticeNames = [ordered] @{ 'LICENSE.txt' = 'LICENSE.txt'; 'ThirdPartyNotices.txt' = 'THIRD-PARTY-NOTICES.txt' }
 
-function New-Package([string] $SdkVersion, [string] $Version, $Files, $Notices, $Source, [string] $OutDir, [string] $PackageId) {
+function New-Package([string] $SdkVersion, [string] $Version, $Files, $Notices, $Source, [string] $OutDir, [string] $PackageId, $Variants = $null) {
     if (-not $Version) { $Version = $SdkVersion }
     foreach ($n in $NoticeNames.Keys) {
         if (-not $Notices.ContainsKey($n)) { Fail "SDK $($SdkVersion): no $n at the root of the SDK" }
@@ -509,6 +525,25 @@ function New-Package([string] $SdkVersion, [string] $Version, $Files, $Notices, 
     $provenance['notices'] = $noticeHashes
     # tools/fsharp/ only: what a revision must keep unchanged
     $provenance['files'] = $hashes
+    # the other platforms' compilers (tools/fsharp-<rid>/): their source and their files' sha256
+    if ($Variants -and $Variants.Count -gt 0) {
+        $variantInfo = New-Ordered
+        foreach ($rid in $Variants.Keys) {
+            $v = $Variants[$rid]
+            $vInfo = Get-CompilerInfo $v.Files
+            if ($vInfo['compilerVersion'] -cne $info['compilerVersion']) {
+                Fail "variant $($rid): compiler $($vInfo['compilerVersion']), the main one is $($info['compilerVersion'])"
+            }
+            $vHashes = New-Ordered
+            foreach ($k in (Get-SortedKeys $v.Files)) { $vHashes[$k] = Get-Sha256 $v.Files[$k] }
+            $entry = New-Ordered
+            $entry['folder'] = "tools/fsharp-$rid"
+            $entry['source'] = $v.Source
+            $entry['files'] = $vHashes
+            $variantInfo[$rid] = $entry
+        }
+        $provenance['variants'] = $variantInfo
+    }
 
     $compiler = ConvertTo-PyStr $info['compilerVersion']
     $framework = ConvertTo-PyStr $info['runtime']['framework']
@@ -537,6 +572,12 @@ function New-Package([string] $SdkVersion, [string] $Version, $Files, $Notices, 
     $entries['README.md'] = $Utf8.GetBytes($readme)
     foreach ($n in $NoticeNames.Keys) { $entries[$NoticeNames[$n]] = $Notices[$n] }
     foreach ($k in $Files.Keys) { $entries["tools/fsharp/$k"] = $Files[$k] }
+    if ($Variants) {
+        foreach ($rid in $Variants.Keys) {
+            $vf = $Variants[$rid].Files
+            foreach ($k in $vf.Keys) { $entries["tools/fsharp-$rid/$k"] = $vf[$k] }
+        }
+    }
 
     $outPath = Resolve-UserPath $OutDir
     [void] [System.IO.Directory]::CreateDirectory($outPath)
@@ -568,24 +609,44 @@ function New-Package([string] $SdkVersion, [string] $Version, $Files, $Notices, 
 
 # --- main
 
-if ($PSCmdlet.ParameterSetName -eq 'Archive') {
-    $archivePath = Resolve-UserPath $Archive
+# One SDK archive: verified, read, and described (provenance.json's `source`).
+function Read-Archive([string] $ArchiveFile, [string] $Url, [string] $Sha512) {
+    $archivePath = Resolve-UserPath $ArchiveFile
     $fs = [System.IO.File]::OpenRead($archivePath)
     try { $digest = Get-Hex ([System.Security.Cryptography.SHA512]::HashData($fs)) } finally { $fs.Dispose() }
-    if ($ArchiveSha512 -and $ArchiveSha512.ToLowerInvariant() -cne $digest) {
-        Fail "$($Archive): sha512 $digest does not match -ArchiveSha512"
+    if ($Sha512 -and $Sha512.ToLowerInvariant() -cne $digest) {
+        Fail "$($ArchiveFile): sha512 $digest does not match the expected $Sha512"
     }
-    $read = Read-SdkArchive $archivePath $Archive
+    $read = Read-SdkArchive $archivePath $ArchiveFile
     $source = New-Ordered
     $source['kind'] = 'sdk-archive'
-    $source['url'] = $ArchiveUrl
-    $source['file'] = [System.IO.Path]::GetFileName($Archive)
+    $source['url'] = $Url
+    $source['file'] = [System.IO.Path]::GetFileName($ArchiveFile)
     # the platform the SDK's ReadyToRun images are compiled for: dotnet-sdk-<version>-<rid>.tar.gz
-    $named = if ($ArchiveUrl) { [System.IO.Path]::GetFileName(([uri] $ArchiveUrl).AbsolutePath) } else { $source['file'] }
+    $named = if ($Url) { [System.IO.Path]::GetFileName(([uri] $Url).AbsolutePath) } else { $source['file'] }
     $ridMatch = [regex]::Match($named, '^dotnet-sdk-.+?-((?:linux|linux-musl|osx|win)-[a-z0-9]+)\.(?:tar\.gz|zip)$')
     $source['rid'] = if ($ridMatch.Success) { $ridMatch.Groups[1].Value } else { $null }
     $source['sha512'] = $digest
-    New-Package $read.Version $Version $read.Files $read.Notices $source $Out $Id
+    [pscustomobject] @{ Version = $read.Version; Files = $read.Files; Notices = $read.Notices; Source = $source }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'Archive') {
+    $main = Read-Archive $Archive $ArchiveUrl $ArchiveSha512
+    if ($VariantUrl.Count -notin 0, $VariantArchive.Count -or $VariantSha512.Count -notin 0, $VariantArchive.Count) {
+        Fail '-VariantUrl and -VariantSha512 are parallel to -VariantArchive'
+    }
+    $variants = [ordered] @{}
+    for ($i = 0; $i -lt $VariantArchive.Count; $i++) {
+        $url = if ($VariantUrl.Count) { $VariantUrl[$i] } else { '' }
+        $sha = if ($VariantSha512.Count) { $VariantSha512[$i] } else { '' }
+        $v = Read-Archive $VariantArchive[$i] $url $sha
+        if ($v.Version -cne $main.Version) { Fail "$($VariantArchive[$i]): SDK $($v.Version), the main archive is $($main.Version)" }
+        $rid = $v.Source['rid']
+        if (-not $rid) { Fail "$($VariantArchive[$i]): no platform in its name (dotnet-sdk-<version>-<rid>)" }
+        if ($rid -ceq $main.Source['rid'] -or $variants.Contains($rid)) { Fail "variant $($rid): given twice" }
+        $variants[$rid] = $v
+    }
+    New-Package $main.Version $Version $main.Files $main.Notices $main.Source $Out $Id $variants
     exit 0
 }
 

@@ -37,6 +37,9 @@ env:
   # because Windows refuses other platforms' images even with ReadyToRun off, while Linux and
   # macOS accept Windows ones with DOTNET_ReadyToRun=0 (README.md, "The package")
   PACK_RID: win-x64
+  # platforms that cannot load PACK_RID's images even with ReadyToRun off get their own compiler,
+  # tools/fsharp-<rid>/: Windows on arm64 (an arm64 process cannot load x64 images)
+  PACK_VARIANT_RID: win-arm64
   # a pull request builds 10.0.403 (nothing is published)
   TAG: ${{ github.event.release.tag_name || inputs.version || '10.0.403' }}
   GH_TOKEN: ${{ github.token }}
@@ -51,6 +54,9 @@ jobs:
       url: ${{ steps.plan.outputs.url }}
       sha512: ${{ steps.plan.outputs.sha512 }}
       archiveName: ${{ steps.plan.outputs.archiveName }}
+      variantUrl: ${{ steps.plan.outputs.variant_url }}
+      variantSha512: ${{ steps.plan.outputs.variant_sha512 }}
+      variantArchiveName: ${{ steps.plan.outputs.variant_archiveName }}
       runtimeChannel: ${{ steps.plan.outputs.runtimeChannel }}
       existing: ${{ steps.existing.outputs.found }}
     steps:
@@ -58,7 +64,9 @@ jobs:
       - name: Plan
         id: plan
         shell: pwsh
-        run: ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $env:PACK_RID -GitHubOutput
+        run: |
+          ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $env:PACK_RID -GitHubOutput
+          ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $env:PACK_VARIANT_RID -GitHubOutput -OutputPrefix variant_
       - name: Tag is the normalized package version
         if: github.event_name == 'release' && steps.plan.outputs.packageVersion != env.TAG
         run: |
@@ -112,6 +120,9 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 "${{ needs.plan.outputs.url }}" -o "$RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}"
           echo "${{ needs.plan.outputs.sha512 }}  $RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}" | sha512sum -c -
+          mkdir -p "$RUNNER_TEMP/variant"
+          curl -fsSL --retry 3 "${{ needs.plan.outputs.variantUrl }}" -o "$RUNNER_TEMP/variant/${{ needs.plan.outputs.variantArchiveName }}"
+          echo "${{ needs.plan.outputs.variantSha512 }}  $RUNNER_TEMP/variant/${{ needs.plan.outputs.variantArchiveName }}" | sha512sum -c -
 
       - name: Pack (twice, must be byte-identical)
         shell: pwsh
@@ -120,6 +131,9 @@ jobs:
             Archive = "$env:RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}"
             ArchiveUrl = '${{ needs.plan.outputs.url }}'
             ArchiveSha512 = '${{ needs.plan.outputs.sha512 }}'
+            VariantArchive = @("$env:RUNNER_TEMP/variant/${{ needs.plan.outputs.variantArchiveName }}")
+            VariantUrl = @('${{ needs.plan.outputs.variantUrl }}')
+            VariantSha512 = @('${{ needs.plan.outputs.variantSha512 }}')
             Version = '${{ needs.plan.outputs.packageVersion }}'
             Id = $env:PACKAGE_ID
           }
@@ -146,7 +160,7 @@ jobs:
           name: package
           path: out/
 
-  # The package's compiler on every platform: its files are one platform's (PACK_RID) ReadyToRun images,
+  # The package's compiler on every platform: tools/fsharp/ is PACK_RID's ReadyToRun images,
   # which other platforms load only with DOTNET_ReadyToRun=0 (what Xake.Dotnet sets for them).
   # Each runner compiles the same source; the outputs must be byte-identical.
   smoke:
@@ -154,15 +168,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
-        experimental: [false]
-        include:
-          # x64 images in an arm64 process: expected to fail (the Windows loader checks the
-          # machine); reported, not required
-          - os: windows-11-arm
-            experimental: true
+        # windows-11-arm runs the package's win-arm64 compiler (tools/fsharp-win-arm64/)
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -224,11 +232,11 @@ jobs:
             echo "| archive sha512 | \`${{ needs.plan.outputs.sha512 }}\` (official release metadata) |"
             echo "| compiler | $(jq -r '.compilerVersion' "$prov") |"
             echo "| runs on | $(jq -r '.runtime.framework + " " + .runtime.version' "$prov")+ |"
-            echo "| ReadyToRun for | $(jq -r '.source.rid' "$prov") (elsewhere: \`DOTNET_ReadyToRun=0\`) |"
+            echo "| ReadyToRun for | $(jq -r '.source.rid' "$prov") in \`tools/fsharp/\` (on Linux and macOS: \`DOTNET_ReadyToRun=0\`); $(jq -r '[.variants // {} | to_entries[] | .key + " in `" + .value.folder + "/`"] | join(", ")' "$prov") |"
             echo "| \`tools/fsharp/fsc.dll\` sha256 | \`$(jq -r '.files["fsc.dll"]' "$prov")\` |"
             echo "| nupkg sha512 | \`$(cut -d' ' -f1 out/*.nupkg.sha512)\` |"
             echo "| packed with | ${{ needs.build.outputs.toolchain }} |"
-            echo "| smoke | the same output on win-x64, linux-x64, linux-arm64, osx-arm64 |"
+            echo "| smoke | the same output on win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64 |"
             echo
             echo "Pre-release: built, not published. Publish by turning this into a full release."
           } > notes.md

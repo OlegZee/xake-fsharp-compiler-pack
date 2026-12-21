@@ -50,9 +50,16 @@ function Get-Package([string] $Id, [string] $Version) {
     $file
 }
 
-# the compiler
+# the compiler: this platform's variant (tools/fsharp-<rid>/) when the package has one, else the
+# main one (tools/fsharp/)
+$hostRid = [System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
 $compiler = Join-Path $work 'fsharp'
-Expand-Entries $nupkg[0].FullName 'tools/fsharp/' $compiler
+$folder = "tools/fsharp-$hostRid/"
+$zip = [System.IO.Compression.ZipFile]::OpenRead($nupkg[0].FullName)
+try { $hasVariant = @($zip.Entries | Where-Object { $_.FullName.StartsWith($folder, [StringComparison]::Ordinal) }).Count -gt 0 }
+finally { $zip.Dispose() }
+if (-not $hasVariant) { $folder = 'tools/fsharp/' }
+Expand-Entries $nupkg[0].FullName $folder $compiler
 # the platform fsc.dll's ReadyToRun code is for, from its PE header (Machine = architecture XOR an
 # OS mask); $null when it is IL only
 function Get-ReadyToRunTarget([string] $Path) {
@@ -73,7 +80,6 @@ function Get-ReadyToRunTarget([string] $Path) {
     throw "$($Path): unknown ReadyToRun machine 0x$($machine.ToString('X4'))"
 }
 $packageRid = Get-ReadyToRunTarget (Join-Path $compiler 'fsc.dll')
-$hostRid = [System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
 
 # the references
 $refs = Join-Path $work 'refs'
@@ -107,7 +113,7 @@ $hash = (Get-FileHash -Algorithm SHA256 $dll).Hash.ToLowerInvariant()
 # LF on every OS: the files are compared as text across platforms
 [System.IO.File]::WriteAllText((Join-Path $Out 'smoke.sha256'), "$hash`n")
 Set-Content -Path (Join-Path $Out 'smoke.txt') -Value @(
-    "package: $($nupkg[0].Name) (ReadyToRun for $packageRid)"
+    "package: $($nupkg[0].Name), $folder (ReadyToRun for $packageRid)"
     "host: $hostRid; DOTNET_ReadyToRun=$(if ($foreign) { '0' } else { 'default' })"
     "runtimes: $runtime"
     "smoke.dll sha256: $hash"
