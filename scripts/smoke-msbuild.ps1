@@ -4,8 +4,8 @@ Builds a small F# project with `dotnet build` and a built package referenced, on
 
 .DESCRIPTION
 Checks the package's build/ targets: the compiler MSBuild runs must be the package's, from
-tools/fsharp-<rid>/ where the package has this platform's variant (Windows on arm64), else from
-tools/fsharp/. On Linux and macOS the build runs with DOTNET_ReadyToRun=0, as the README tells
+tools/fsharp-<rid>/ where the package has this platform's variant (Windows), else from
+tools/fsharp/. Off Windows the build runs with DOTNET_ReadyToRun=0, as the README tells
 MSBuild users to. Needs a .NET SDK on the machine.
 #>
 #requires -Version 7.4
