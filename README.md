@@ -130,10 +130,27 @@ gh workflow run release --repo OlegZee/xake-fsharp-compiler-pack -f version=10.0
 
 ### One-time setup
 
-- The **`NUGET_API_KEY`** secret: a nuget.org API key with *Push* rights limited to the
-  `Xake.FSharp.Compiler` glob, as a repository secret or a secret of the `nuget` environment.
-  The `nuget` environment (created by the first publish run) can also require a reviewer before
-  the push.
+Publishing uses nuget.org's [Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing):
+no API key is stored; the `publish` job exchanges its GitHub OIDC token for a one-hour key.
+
+- **GitHub**, Settings -> Environments: an environment named `nuget`. Optional: yourself as a
+  required reviewer (a push then waits for your approval; leave "Prevent self-review" off). If
+  you restrict deployment branches and tags, allow the version tags (`*.*.*`): the job runs on
+  the release's tag.
+- **nuget.org**, user menu -> Trusted Publishing, a policy owned by `olegz`:
+
+  | Field | Value |
+  |---|---|
+  | Repository Owner | `OlegZee` |
+  | Repository | `xake-fsharp-compiler-pack` |
+  | Workflow File | `release.yml` |
+  | Environment | `nuget` |
+  | Scopes | push new packages and new versions (the first publish creates the package) |
+  | Glob | `Xake.FSharp.Compiler` |
+
+  Renaming the repository, the workflow file or the environment needs the policy changed too. If
+  the policy does not match, the `NuGet login` step fails and nothing is pushed: fix the policy
+  and re-run the failed job.
 - Optional: ask nuget.org to reserve the `Xake.` id prefix for the owner's account.
 
 ### The packer's toolchain

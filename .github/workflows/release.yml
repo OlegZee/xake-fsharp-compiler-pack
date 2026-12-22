@@ -18,10 +18,9 @@ on:
         required: true
   pull_request:
 
+# read only; `attach` and `publish` ask for what they need
 permissions:
-  contents: write        # attach assets, edit the release notes
-  id-token: write        # build provenance attestation
-  attestations: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event.release.tag_name || inputs.version || github.ref }}
@@ -212,6 +211,10 @@ jobs:
     needs: [plan, build, compare]
     if: github.event_name == 'release'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write        # attach assets, edit the release notes
+      id-token: write        # build provenance attestation
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -253,7 +256,11 @@ jobs:
       && needs.plan.result == 'success'
       && (needs.plan.outputs.existing == 'true' || needs.attach.result == 'success')
     runs-on: ubuntu-24.04
+    # nuget.org's Trusted Publishing policy names this workflow file and this environment
     environment: nuget
+    permissions:
+      contents: write        # edit the release notes
+      id-token: write        # the OIDC token nuget.org exchanges for a one-hour API key
     steps:
       - name: The nupkg attached to the release
         run: |
@@ -261,15 +268,17 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --pattern '*.nupkg.sha512' --dir pkg
           cd pkg && sha512sum -c ./*.nupkg.sha512
 
+      - name: NuGet login (OIDC)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: olegz          # the nuget.org profile that owns the policy
+
       - name: Push to nuget.org
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${NUGET_API_KEY:-}" ]; then
-            echo "::error::the NUGET_API_KEY secret is not set (repository or the 'nuget' environment)"
-            exit 1
-          fi
           dotnet nuget push pkg/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
       - name: Release notes say published
