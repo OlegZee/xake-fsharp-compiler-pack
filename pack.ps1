@@ -443,6 +443,7 @@ $NuspecTemplate = @'
     <version>{version}</version>
     <authors>{authors}</authors>
     <license type="expression">MIT</license>
+    <licenseUrl>https://licenses.nuget.org/MIT</licenseUrl>
     <readme>README.md</readme>
     <projectUrl>{repo}</projectUrl>
     <description>{description}</description>
@@ -474,13 +475,13 @@ $ContentTypesTemplate = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" />
+  <Default Extension="psmdcp" ContentType="application/vnd.openxmlformats-package.core-properties+xml" />
   <Default Extension="nuspec" ContentType="application/octet" />
   <Default Extension="dll" ContentType="application/octet" />
   <Default Extension="json" ContentType="application/octet" />
   <Default Extension="xml" ContentType="application/octet" />
   <Default Extension="targets" ContentType="application/octet" />
   <Default Extension="props" ContentType="application/octet" />
-  <Default Extension="Targets" ContentType="application/octet" />
   <Default Extension="win32manifest" ContentType="application/octet" />
   <Default Extension="md" ContentType="application/octet" />
   <Default Extension="txt" ContentType="application/octet" />
@@ -488,10 +489,22 @@ $ContentTypesTemplate = @'
 
 '@
 
+$CorePropertiesTemplate = @'
+<?xml version="1.0" encoding="utf-8"?>
+<coreProperties xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://schemas.openxmlformats.org/package/2006/metadata/core-properties">
+  <dc:creator>{authors}</dc:creator>
+  <dc:description>{description}</dc:description>
+  <dc:identifier>{id}</dc:identifier>
+  <version>{version}</version>
+</coreProperties>
+
+'@
+
 $RelsTemplate = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Type="http://schemas.microsoft.com/packaging/2010/07/manifest" Target="/{id}.nuspec" Id="R0" />
+  <Relationship Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="/package/services/metadata/core-properties/nuget.psmdcp" Id="R1" />
 </Relationships>
 
 '@
@@ -571,6 +584,9 @@ function New-Package([string] $SdkVersion, [string] $Version, $Files, $Notices, 
     $entries["$PackageId.nuspec"] = $Utf8.GetBytes($nuspec)
     $entries['[Content_Types].xml'] = $Utf8.GetBytes((Format-Template $ContentTypesTemplate @{}))
     $entries['_rels/.rels'] = $Utf8.GetBytes((Format-Template $RelsTemplate @{ id = $PackageId }))
+    $entries['package/services/metadata/core-properties/nuget.psmdcp'] = $Utf8.GetBytes((Format-Template $CorePropertiesTemplate @{
+        id = $PackageId; version = $Version; authors = (ConvertTo-XmlText $Authors); description = (ConvertTo-XmlText $description)
+    }))
     $entries["build/$PackageId.targets"] = $Utf8.GetBytes((Format-Template $TargetsTemplate @{}))
     $entries['provenance.json'] = $provenanceBytes
     $entries['README.md'] = $Utf8.GetBytes($readme)
