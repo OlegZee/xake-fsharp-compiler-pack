@@ -10,7 +10,8 @@ MSBuild too. Not an official Microsoft package: Microsoft publishes no current F
 ## The package
 
 ```
-tools/fsharp/**              the win-x64 SDK's FSharp/ folder, byte for byte (library-packs/ left out)
+tools/fsharp/**              the linux-x64 SDK's FSharp/ folder, byte for byte (library-packs/ left out)
+tools/fsharp-win-x64/**      the same from the win-x64 SDK, for Windows on x64
 tools/fsharp-win-arm64/**    the same from the win-arm64 SDK, for Windows on arm64
 build/Xake.FSharp.Compiler.targets   sets DotnetFscCompilerPath / DotnetFsiCompilerPath (MSBuild)
 provenance.json              the SDK version, compiler and runtime versions, the source archives
@@ -22,27 +23,34 @@ README.md
 
 No `lib/`: referencing the package adds no assembly reference.
 
-- **One main archive, one platform.** `tools/fsharp/` is cut from the SDK's official **win-x64**
-  archive, so a version is one package with one hash on every OS, and lock files that name it
-  (`tools/fsharp/fsc.dll`) are the same on Windows, macOS and Linux.
-- **Other platforms run it with `DOTNET_ReadyToRun=0`.** The SDK's compiler assemblies are
-  ReadyToRun images for one OS/architecture (their IL kept). win-x64 runs them as they are. Linux
-  and macOS refuse that native code (`BadImageFormatException`) unless ReadyToRun is off; with it
-  off, the IL is compiled by the JIT and the output is byte-identical (checked on every release:
-  the same source compiled on win-x64, linux-x64, linux-arm64 and osx-arm64). The price is a
-  slower compiler there. Xake.Dotnet reads the platform from `fsc.dll`'s PE header and sets the
-  variable for the compiler process itself.
-- **Windows on arm64 runs its own variant.** An arm64 process on Windows cannot load x64 images,
-  ReadyToRun or not, so the package also carries the **win-arm64** SDK's compiler in
-  `tools/fsharp-win-arm64/` (the package is about 50 MB instead of 25). Xake.Dotnet runs it on
-  Windows arm64 in place of `tools/fsharp/fsc.dll`, after checking its files against
-  `provenance.json`; the lock still names `tools/fsharp/fsc.dll`. Its output is the same (checked
-  on every release).
-- **Why win-x64.** Windows loads a managed image that carries native code through its own loader,
-  which checks the machine type even with ReadyToRun off: images cut from linux-x64 do not load on
-  Windows at all, while Linux and macOS accept the Windows ones.
 - **Runtime.** `fsc.dll` runs on the .NET runtime the SDK shipped with (`provenance.json`,
   `runtime`), the latest installed patch of that major.minor.
+
+### Platforms
+
+The SDK's compiler assemblies are ReadyToRun images: IL, the same for every platform, plus native
+code compiled in advance for one OS and architecture. Which images a platform can load decides
+what the package carries:
+
+| Machine | Runs | How |
+|---|---|---|
+| Linux x64 | `tools/fsharp/` (linux-x64) | natively |
+| Linux arm64, macOS | `tools/fsharp/` | with `DOTNET_ReadyToRun=0`: the native code is ignored, the IL goes through the JIT; a slower start |
+| Windows x64 | `tools/fsharp-win-x64/` | natively |
+| Windows arm64 | `tools/fsharp-win-arm64/` | natively |
+
+- **Windows** loads an image that carries native code through its own loader, which checks the OS
+  and architecture in the PE header even with ReadyToRun off (`BadImageFormatException`): each
+  Windows architecture needs its own cut.
+- **Linux and macOS** load images with .NET's own code, so with ReadyToRun off a foreign one can
+  do. The layout still matters: Windows images align sections to 4 KB, and on Apple Silicon
+  (16 KB memory pages) those with a section off a 16 KB boundary did not load on macOS 27
+  ("The data is invalid"), so fsc failed. The Linux images load there.
+- **The output is the same** everywhere: every build compiles the same source on all of these and
+  requires identical bytes.
+- **Lock files** name `tools/fsharp/fsc.dll` and its hash on every OS, so they are equal across
+  OSes. On Windows, Xake.Dotnet runs the variant after checking its files against
+  `provenance.json`. It also sets `DOTNET_ReadyToRun=0` where needed.
 
 ### Versions and revisions
 
@@ -67,8 +75,8 @@ MSBuild:
 <PackageReference Include="Xake.FSharp.Compiler" Version="10.0.405" PrivateAssets="all" />
 ```
 
-The package's `build/` targets take `tools/fsharp-win-arm64/` on Windows arm64 by themselves. On
-Linux and macOS, MSBuild users set `DOTNET_ReadyToRun=0` in the environment of the build
+The package's `build/` targets take the Windows variants by themselves. On Linux arm64 and macOS,
+MSBuild users set `DOTNET_ReadyToRun=0` in the environment of the build
 themselves: the F# targets hand the `Fsc` task no environment of their own.
 
 ### Checking a package
@@ -100,9 +108,9 @@ nuget.org before you have seen it (a package on nuget.org can be unlisted, never
 
    The `release` workflow (`.github/workflows/release.yml`) looks the SDK up in the official
    release metadata (`releases-index.json` -> the channel's `releases.json`), downloads its
-   win-x64 and win-arm64 archives, verifies their sha512, packs twice and checks both nupkgs are
+   linux-x64, win-x64 and win-arm64 archives, verifies their sha512, packs twice and checks both nupkgs are
    identical, checks a revision against the previous one, compiles the same source with the
-   packaged compiler on win-x64, win-arm64 (its variant), linux-x64, linux-arm64 and osx-arm64
+   packaged compiler on linux-x64, linux-arm64, osx-arm64, win-x64 and win-arm64
    (`scripts/smoke.ps1`), builds a project through the package's MSBuild targets on each
    (`scripts/smoke-msbuild.ps1`: the right compiler folder must run) and requires identical
    output, then attests the nupkg, attaches the nupkg, its `.sha512` and `provenance.json` to the
@@ -167,8 +175,9 @@ bytes of packages built from then on, never of published ones.
 from an installed SDK is that platform's ReadyToRun build, not the published one.
 
 ```powershell
-./pack.ps1 -Archive dotnet-sdk-10.0.405-win-x64.zip -ArchiveUrl <url> -ArchiveSha512 <sha512> `
-          -VariantArchive dotnet-sdk-10.0.405-win-arm64.zip -VariantUrl <url> -VariantSha512 <sha512>
+./pack.ps1 -Archive dotnet-sdk-10.0.405-linux-x64.tar.gz -ArchiveUrl <url> -ArchiveSha512 <sha512> `
+          -VariantArchive dotnet-sdk-10.0.405-win-x64.zip, dotnet-sdk-10.0.405-win-arm64.zip `
+          -VariantUrl <url>, <url> -VariantSha512 <sha512>, <sha512>
 ./pack.ps1 -Sdk 10.0.405 -Out feed                      # an installed SDK
 ./pack.ps1 -Sdk 10.0.405 -Version 10.0.405.1 -Out feed  # a revision
 ./scripts/resolve.ps1 -PackageVersion 10.0.405 -Rid win-x64   # the archive URL and sha512 for a version

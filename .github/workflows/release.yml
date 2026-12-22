@@ -32,13 +32,12 @@ env:
   PACK_DOTNET_SDK: 10.0.405
   PACK_POWERSHELL: 7.6.11
   PACKAGE_ID: Xake.FSharp.Compiler
-  # the platform whose SDK archive the packages are cut from (its ReadyToRun images): win-x64,
-  # because Windows refuses other platforms' images even with ReadyToRun off, while Linux and
-  # macOS accept Windows ones with DOTNET_ReadyToRun=0 (README.md, "The package")
-  PACK_RID: win-x64
-  # platforms that cannot load PACK_RID's images even with ReadyToRun off get their own compiler,
-  # tools/fsharp-<rid>/: Windows on arm64 (an arm64 process cannot load x64 images)
-  PACK_VARIANT_RID: win-arm64
+  # tools/fsharp/: the platform whose SDK archive the main compiler is cut from. linux-x64: its
+  # images load on every Unix with DOTNET_ReadyToRun=0 whatever the memory page size; Windows
+  # ones do not on Apple Silicon (16 KB pages, 4 KB sections). README.md, "Platforms"
+  PACK_RID: linux-x64
+  # tools/fsharp-<rid>/: Windows loads only its own images, x64 and arm64 each
+  PACK_VARIANT_RIDS: win-x64 win-arm64
   # a pull request builds 10.0.403 (nothing is published)
   TAG: ${{ github.event.release.tag_name || inputs.version || '10.0.403' }}
   GH_TOKEN: ${{ github.token }}
@@ -53,9 +52,6 @@ jobs:
       url: ${{ steps.plan.outputs.url }}
       sha512: ${{ steps.plan.outputs.sha512 }}
       archiveName: ${{ steps.plan.outputs.archiveName }}
-      variantUrl: ${{ steps.plan.outputs.variant_url }}
-      variantSha512: ${{ steps.plan.outputs.variant_sha512 }}
-      variantArchiveName: ${{ steps.plan.outputs.variant_archiveName }}
       runtimeChannel: ${{ steps.plan.outputs.runtimeChannel }}
       existing: ${{ steps.existing.outputs.found }}
     steps:
@@ -63,9 +59,7 @@ jobs:
       - name: Plan
         id: plan
         shell: pwsh
-        run: |
-          ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $env:PACK_RID -GitHubOutput
-          ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $env:PACK_VARIANT_RID -GitHubOutput -OutputPrefix variant_
+        run: ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $env:PACK_RID -GitHubOutput
       - name: Tag is the normalized package version
         if: github.event_name == 'release' && steps.plan.outputs.packageVersion != env.TAG
         run: |
@@ -119,20 +113,23 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 "${{ needs.plan.outputs.url }}" -o "$RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}"
           echo "${{ needs.plan.outputs.sha512 }}  $RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}" | sha512sum -c -
-          mkdir -p "$RUNNER_TEMP/variant"
-          curl -fsSL --retry 3 "${{ needs.plan.outputs.variantUrl }}" -o "$RUNNER_TEMP/variant/${{ needs.plan.outputs.variantArchiveName }}"
-          echo "${{ needs.plan.outputs.variantSha512 }}  $RUNNER_TEMP/variant/${{ needs.plan.outputs.variantArchiveName }}" | sha512sum -c -
 
       - name: Pack (twice, must be byte-identical)
         shell: pwsh
         run: |
+          $variants = @($env:PACK_VARIANT_RIDS -split ' ' | ForEach-Object {
+            $v = ./scripts/resolve.ps1 -PackageVersion $env:TAG -Rid $_ | ConvertFrom-Json
+            $file = "$(New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/$_")/$($v.archiveName)"
+            Invoke-WebRequest $v.url -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
+            [pscustomobject] @{ File = $file; Url = $v.url; Sha512 = $v.sha512 }   # pack.ps1 verifies it
+          })
           $packArgs = @{
+            VariantArchive = [string[]] $variants.File
+            VariantUrl = [string[]] $variants.Url
+            VariantSha512 = [string[]] $variants.Sha512
             Archive = "$env:RUNNER_TEMP/${{ needs.plan.outputs.archiveName }}"
             ArchiveUrl = '${{ needs.plan.outputs.url }}'
             ArchiveSha512 = '${{ needs.plan.outputs.sha512 }}'
-            VariantArchive = @("$env:RUNNER_TEMP/variant/${{ needs.plan.outputs.variantArchiveName }}")
-            VariantUrl = @('${{ needs.plan.outputs.variantUrl }}')
-            VariantSha512 = @('${{ needs.plan.outputs.variantSha512 }}')
             Version = '${{ needs.plan.outputs.packageVersion }}'
             Id = $env:PACKAGE_ID
           }
@@ -167,8 +164,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # windows-11-arm runs the package's win-arm64 compiler (tools/fsharp-win-arm64/)
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025, windows-11-arm]
+        # the Windows runners run their variants (tools/fsharp-win-x64/, tools/fsharp-win-arm64/)
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-26, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -239,7 +236,7 @@ jobs:
             echo "| archive sha512 | \`${{ needs.plan.outputs.sha512 }}\` (official release metadata) |"
             echo "| compiler | $(jq -r '.compilerVersion' "$prov") |"
             echo "| runs on | $(jq -r '.runtime.framework + " " + .runtime.version' "$prov")+ |"
-            echo "| ReadyToRun for | $(jq -r '.source.rid' "$prov") in \`tools/fsharp/\` (on Linux and macOS: \`DOTNET_ReadyToRun=0\`); $(jq -r '[.variants // {} | to_entries[] | .key + " in `" + .value.folder + "/`"] | join(", ")' "$prov") |"
+            echo "| ReadyToRun for | $(jq -r '.source.rid' "$prov") in \`tools/fsharp/\` (on Linux arm64 and macOS: \`DOTNET_ReadyToRun=0\`); $(jq -r '[.variants // {} | to_entries[] | .key + " in `" + .value.folder + "/`"] | join(", ")' "$prov") |"
             echo "| \`tools/fsharp/fsc.dll\` sha256 | \`$(jq -r '.files["fsc.dll"]' "$prov")\` |"
             echo "| nupkg sha512 | \`$(cut -d' ' -f1 out/*.nupkg.sha512)\` |"
             echo "| packed with | ${{ needs.build.outputs.toolchain }} |"

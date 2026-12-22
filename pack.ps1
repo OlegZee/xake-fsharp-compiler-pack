@@ -42,7 +42,7 @@ The URL the archive came from; recorded in provenance.json.
 The archive's expected sha512 (from releases.json); checked, and recorded in provenance.json.
 
 .PARAMETER VariantArchive
-More archives of the same SDK for other platforms (win-arm64): each one's compiler goes to
+More archives of the same SDK for other platforms (win-x64, win-arm64): each one's compiler goes to
 tools/fsharp-<rid>/ and its hashes to provenance.json's `variants`. -VariantUrl and
 -VariantSha512 are parallel to it.
 
@@ -93,7 +93,7 @@ param(
     [string] $ArchiveSha512 = '',
 
     # More platforms of the same SDK: their compiler goes to tools/fsharp-<rid>/, for a platform
-    # that cannot load the main archive's ReadyToRun images (Windows on arm64). Parallel arrays.
+    # that cannot load the main archive's ReadyToRun images (Windows). Parallel arrays.
     [Parameter(ParameterSetName = 'Archive')]
     [string[]] $VariantArchive = @(),
 
@@ -460,8 +460,9 @@ $TargetsTemplate = @'
        Reference the package with PrivateAssets="all"; it has no lib/ so nothing is referenced. -->
   <PropertyGroup Condition="'$(XakeFSharpCompilerDisable)' != 'true'">
     <_XakeFSharpCompilerDir>$(MSBuildThisFileDirectory)../tools/fsharp/</_XakeFSharpCompilerDir>
-    <!-- Windows on arm64 cannot load the main (win-x64) images: its own variant, when the package has one -->
-    <_XakeFSharpCompilerDir Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)' == 'Arm64' and Exists('$(MSBuildThisFileDirectory)../tools/fsharp-win-arm64/fsc.dll')">$(MSBuildThisFileDirectory)../tools/fsharp-win-arm64/</_XakeFSharpCompilerDir>
+    <!-- Windows cannot load the main (linux-x64) images: the variant of the process's architecture -->
+    <_XakeFSharpCompilerRid Condition="$([MSBuild]::IsOSPlatform('Windows'))">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</_XakeFSharpCompilerRid>
+    <_XakeFSharpCompilerDir Condition="'$(_XakeFSharpCompilerRid)' != '' and Exists('$(MSBuildThisFileDirectory)../tools/fsharp-$(_XakeFSharpCompilerRid)/fsc.dll')">$(MSBuildThisFileDirectory)../tools/fsharp-$(_XakeFSharpCompilerRid)/</_XakeFSharpCompilerDir>
     <DotnetFscCompilerPath>"$(_XakeFSharpCompilerDir)fsc.dll"</DotnetFscCompilerPath>
     <DotnetFsiCompilerPath>"$(_XakeFSharpCompilerDir)fsi.dll"</DotnetFsiCompilerPath>
   </PropertyGroup>
