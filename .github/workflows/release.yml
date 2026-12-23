@@ -5,7 +5,7 @@
 #   release published    -> publish the attached nupkg to nuget.org
 #                           (a release created directly as a full release builds first)
 #   workflow_dispatch    -> plan, build, smoke: nothing attached or published
-#   pull_request         -> the same for 10.0.403, to test a change here
+#   pull_request         -> the same for 11.0.101 (its archive has links), to test a change here
 name: release
 
 on:
@@ -38,8 +38,8 @@ env:
   PACK_RID: linux-x64
   # tools/fsharp-<rid>/: Windows loads only its own images, x64 and arm64 each
   PACK_VARIANT_RIDS: win-x64 win-arm64
-  # a pull request builds 10.0.403 (nothing is published)
-  TAG: ${{ github.event.release.tag_name || inputs.version || '10.0.403' }}
+  # a pull request builds 11.0.101 (nothing is published)
+  TAG: ${{ github.event.release.tag_name || inputs.version || '11.0.101' }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
