@@ -296,6 +296,38 @@ function Read-SdkFolder([string] $FSharpDir) {
 }
 
 # The `sdk/<version>/FSharp/` files of an SDK archive, and the SDK version.
+# The archive path of `$Link` as seen from the entry `$From` ('' for the archive root), without
+# './' and '..' parts.
+function Join-ArchivePath([string] $From, [string] $Link) {
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $dir = if ($From.Contains('/')) { $From.Substring(0, $From.LastIndexOf('/')) } else { '' }
+    foreach ($p in "$dir/$Link".Split('/')) {
+        if ($p -eq '' -or $p -eq '.') { continue }
+        if ($p -ne '..') { $parts.Add($p) }
+        elseif ($parts.Count -gt 0) { $parts.RemoveAt($parts.Count - 1) }
+        else { Fail "$($From): links outside the archive ($Link)" }
+    }
+    $parts -join '/'
+}
+
+# Every entry of a tar, gzipped or not, given to `$Visit`.
+function Read-Tar([System.IO.Stream] $Stream, [scriptblock] $Visit) {
+    [void] $Stream.Seek(0, [System.IO.SeekOrigin]::Begin)
+    $b1 = $Stream.ReadByte(); $b2 = $Stream.ReadByte()
+    [void] $Stream.Seek(0, [System.IO.SeekOrigin]::Begin)
+    $gzip = $b1 -eq 0x1F -and $b2 -eq 0x8B
+    $tarStream = if ($gzip) {
+        [System.IO.Compression.GZipStream]::new($Stream, [System.IO.Compression.CompressionMode]::Decompress, $true)
+    }
+    else { $Stream }
+    $tar = [System.Formats.Tar.TarReader]::new($tarStream, $true)
+    try { while ($null -ne ($e = $tar.GetNextEntry($false))) { & $Visit $e } }
+    finally {
+        $tar.Dispose()
+        if ($gzip) { $tarStream.Dispose() }
+    }
+}
+
 function Read-SdkArchive([string] $ArchivePath, [string] $DisplayName) {
     $state = @{ Version = $null; Files = (New-FileMap); Notices = (New-FileMap) }
     $rx = [regex] '^(?:\./)?sdk/([^/]+)/FSharp/(.+)$'
@@ -336,32 +368,40 @@ function Read-SdkArchive([string] $ArchivePath, [string] $DisplayName) {
             finally { $zip.Dispose() }
         }
         else {
-            # gzip by its magic, a plain tar otherwise
-            $b1 = $fs.ReadByte(); $b2 = $fs.ReadByte()
-            [void] $fs.Seek(0, [System.IO.SeekOrigin]::Begin)
-            $tarStream = if ($b1 -eq 0x1F -and $b2 -eq 0x8B) {
-                [System.IO.Compression.GZipStream]::new($fs, [System.IO.Compression.CompressionMode]::Decompress, $true)
-            }
-            else { $fs }
-            $tar = [System.Formats.Tar.TarReader]::new($tarStream, $true)
-            try {
-                while ($null -ne ($e = $tar.GetNextEntry($false))) {
-                    # tarfile's isfile(): regular and contiguous files (not links, not folders)
-                    $t = $e.EntryType
-                    if ($t -ne [System.Formats.Tar.TarEntryType]::RegularFile -and
-                        $t -ne [System.Formats.Tar.TarEntryType]::V7RegularFile -and
-                        $t -ne [System.Formats.Tar.TarEntryType]::ContiguousFile) { continue }
-                    $rel = & $select $e.Name
-                    if ($null -eq $rel) { continue }
-                    # DataStream is null for an empty file
-                    $data = Read-AllBytes $e.DataStream
-                    if ($rel.StartsWith('notice:', [StringComparison]::Ordinal)) { $state.Notices[$rel.Substring(7)] = $data }
-                    else { $state.Files[$rel] = $data }
+            $state.Links = New-Ordered   # taken name -> the archive path it links to
+            Read-Tar $fs {
+                param($e)
+                $rel = & $select $e.Name
+                if ($null -eq $rel) { return }
+                switch ($e.EntryType) {
+                    { $_ -in 'RegularFile', 'V7RegularFile', 'ContiguousFile' } {
+                        $data = Read-AllBytes $e.DataStream   # DataStream is null for an empty file
+                        if ($rel.StartsWith('notice:', [StringComparison]::Ordinal)) { $state.Notices[$rel.Substring(7)] = $data }
+                        else { $state.Files[$rel] = $data }
+                    }
+                    'SymbolicLink' { $state.Links[$rel] = Join-ArchivePath $e.Name $e.LinkName }
+                    'HardLink' { $state.Links[$rel] = Join-ArchivePath '' $e.LinkName }
+                    'Directory' { }
+                    default { Fail "$($DisplayName): $($e.Name) is a $_, neither a file nor a link" }
                 }
             }
-            finally {
-                $tar.Dispose()
-                if ($tarStream -ne $fs) { $tarStream.Dispose() }
+            # the .NET 11 SDK links files of FSharp/ to the same ones in the SDK folder: a package
+            # carries their content. A second pass, since a target may come before its link.
+            if ($state.Links.Count -gt 0) {
+                $wanted = [System.Collections.Generic.HashSet[string]]::new([string[]] @($state.Links.Values), [StringComparer]::Ordinal)
+                $targets = New-FileMap
+                Read-Tar $fs {
+                    param($e)
+                    $name = Join-ArchivePath '' $e.Name
+                    if ($wanted.Contains($name) -and $e.EntryType -in 'RegularFile', 'V7RegularFile', 'ContiguousFile') {
+                        $targets[$name] = Read-AllBytes $e.DataStream
+                    }
+                }
+                foreach ($rel in $state.Links.Keys) {
+                    $target = $state.Links[$rel]
+                    if (-not $targets.ContainsKey($target)) { Fail "$($DisplayName): FSharp/$rel links to $target, which is not a file of the archive" }
+                    $state.Files[$rel] = $targets[$target]
+                }
             }
         }
     }
@@ -406,6 +446,14 @@ function Get-CompilerInfo($Files) {
             $parts = $p.Name.Split('/')
             if ($parts.Length -lt 2) { throw "fsc.deps.json: target entry '$($p.Name)' has no version" }
             $libs[$parts[0]] = $parts[1]
+            # an assembly fsc's own manifest names must be there: without it fsc fails at run time
+            $runtime = $p.Value.EnumerateObject() | Where-Object { $_.Name -ceq 'runtime' } | Select-Object -First 1
+            if ($runtime) {
+                foreach ($asm in $runtime.Value.EnumerateObject()) {
+                    $file = $asm.Name.Substring($asm.Name.LastIndexOf('/') + 1)
+                    if (-not $Files.ContainsKey($file)) { throw "fsc.deps.json names $file ($($p.Name)), which the compiler folder does not have" }
+                }
+            }
         }
         $rc = $rcDoc.RootElement.GetProperty('runtimeOptions')
         # TryGetProperty's out parameter does not bind from PowerShell (overloads on string and
